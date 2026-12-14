@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Морской бой — Онлайн</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
     <style>
         body {
@@ -172,7 +173,7 @@
             <h2 class="text-lg font-bold text-zinc-900 mb-1">Начать игру</h2>
             <p class="text-sm text-zinc-500 mb-6">Создай комнату и отправь код или ссылку другу в Discord.</p>
 
-            <button id="btnCreateRoom" onclick="createRoom()" disabled class="w-full py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition cursor-pointer">
+            <button id="btnCreateRoom" onclick="createRoom()" class="w-full py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition cursor-pointer">
                 Создать комнату
             </button>
 
@@ -185,7 +186,7 @@
             <div class="flex gap-2">
                 <input type="text" id="joinCodeInput" maxlength="6" placeholder="КОД" onkeydown="if(event.key==='Enter') joinRoom()"
                     class="w-full px-3.5 py-2 bg-zinc-50 border border-zinc-300 rounded-lg text-center font-mono-code text-base font-bold tracking-widest uppercase focus:outline-none focus:border-zinc-900 focus:bg-white">
-                <button id="btnJoinRoom" onclick="joinRoom()" disabled class="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition cursor-pointer shrink-0">
+                <button id="btnJoinRoom" onclick="joinRoom()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition cursor-pointer shrink-0">
                     Войти
                 </button>
             </div>
@@ -292,24 +293,28 @@
         Классические правила 10×10 • Попадание даёт дополнительный выстрел
     </footer>
 
-    <!-- Firebase SDK & Логика -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    <!-- Логика P2P (PeerJS) и Игры -->
+    <script>
+        const PEER_PREFIX = 'battleship-p2p-v1-';
 
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'battleship-default';
-        const firebaseConfig = JSON.parse(__firebase_config);
-
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-
-        let currentUser = null;
+        let peer = null;
+        let conn = null;
         let roomCode = null;
-        let playerRole = null;
-        let unsubscribeRoom = null;
-        let roomData = null;
+        let playerRole = null; // 'host' | 'guest'
+        let isConnected = false;
+
+        // Состояние матча (хост выступает источником истины)
+        let gameState = {
+            status: 'setup', // 'setup' | 'playing' | 'finished'
+            hostReady: false,
+            guestReady: false,
+            hostShips: null,
+            guestShips: null,
+            hostShots: [],
+            guestShots: [],
+            turn: 'host',
+            winner: null
+        };
 
         // Конфигурация флота
         const FLEET_CONFIG = [
@@ -323,12 +328,12 @@
         let selectedShipSize = 4;
         let isHorizontal = true;
         let isReadySubmitted = false;
-        let hoveredCell = null; // Запоминаем клетку под курсором для мгновенного обновления при нажатии R
-        let enemyMarks = new Set(); // Личные пометки игрока на поле соперника ('r,c')
+        let hoveredCell = null;
+        let enemyMarks = new Set();
 
         const LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З', 'И', 'К'];
 
-        // Горячая клавиша R / К для поворота корабля при расстановке
+        // Горячая клавиша R / К для поворота корабля
         document.addEventListener('keydown', (e) => {
             if (e.code === 'KeyR' && !document.getElementById('setupScreen').classList.contains('hidden')) {
                 if (document.activeElement.tagName === 'INPUT') return;
@@ -336,39 +341,6 @@
                 toggleOrientation();
             }
         });
-
-        async function initAuth() {
-            try {
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-
-                onAuthStateChanged(auth, (user) => {
-                    if (user) {
-                        currentUser = user;
-                        document.getElementById('btnCreateRoom').disabled = false;
-                        document.getElementById('btnJoinRoom').disabled = false;
-
-                        // Проверяем, открыта ли страница по прямой ссылке с кодом комнаты (?room=XXXXX)
-                        const urlParams = new URLSearchParams(window.location.search);
-                        const inviteCode = urlParams.get('room');
-                        if (inviteCode && !roomCode) {
-                            document.getElementById('joinCodeInput').value = inviteCode.toUpperCase();
-                            joinRoom();
-                        }
-                    }
-                });
-            } catch (err) {
-                console.error("Auth error:", err);
-                showToast('Ошибка подключения к серверу', 'error');
-            }
-        }
-
-        function getRoomRef(code) {
-            return doc(db, 'artifacts', appId, 'public', 'data', 'battleship_rooms', code);
-        }
 
         function generateRoomCode() {
             const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -379,51 +351,87 @@
             return res;
         }
 
-        window.createRoom = async function() {
-            if (!currentUser) return;
+        function resetGameState() {
+            gameState = {
+                status: 'setup',
+                hostReady: false,
+                guestReady: false,
+                hostShips: null,
+                guestShips: null,
+                hostShots: [],
+                guestShots: [],
+                turn: 'host',
+                winner: null
+            };
+        }
+
+        // Отправка сообщения сопернику
+        function sendPacket(data) {
+            if (conn && conn.open) {
+                conn.send(data);
+            }
+        }
+
+        // Хост рассылает актуальное состояние обоим
+        function syncState() {
+            if (playerRole === 'host') {
+                sendPacket({ type: 'STATE_SYNC', state: gameState });
+                handleRoomStateUpdate();
+            }
+        }
+
+        function createRoom() {
             const btn = document.getElementById('btnCreateRoom');
             btn.disabled = true;
-            btn.innerText = 'Создание...';
+            btn.innerText = 'Подключение...';
 
-            try {
-                const code = generateRoomCode();
-                const roomRef = getRoomRef(code);
+            const code = generateRoomCode();
+            if (peer) peer.destroy();
 
-                const initialRoom = {
-                    code: code,
-                    hostId: currentUser.uid,
-                    guestId: null,
-                    status: 'setup',
-                    hostReady: false,
-                    guestReady: false,
-                    hostShips: null,
-                    guestShips: null,
-                    hostShots: JSON.stringify([]),
-                    guestShots: JSON.stringify([]),
-                    turn: 'host',
-                    winner: null,
-                    createdAt: Date.now()
-                };
+            peer = new Peer(PEER_PREFIX + code, { debug: 1 });
 
-                await setDoc(roomRef, initialRoom);
+            peer.on('open', () => {
                 roomCode = code;
                 playerRole = 'host';
+                isConnected = false;
+                resetGameState();
                 enemyMarks.clear();
                 updateUrlWithRoom(code);
-                enterSetupPhase();
-                subscribeToRoom(code);
-                showToast(`Комната ${code} создана`, 'success');
-            } catch (e) {
-                console.error(e);
-                showToast('Ошибка при создании комнаты', 'error');
-            } finally {
+
                 btn.disabled = false;
                 btn.innerText = 'Создать комнату';
-            }
-        };
 
-        window.joinRoom = async function() {
-            if (!currentUser) return;
+                enterSetupPhase();
+                handleRoomStateUpdate();
+                showToast(`Комната ${code} создана`, 'success');
+            });
+
+            peer.on('connection', (incomingConn) => {
+                if (conn && conn.open) {
+                    incomingConn.on('open', () => {
+                        incomingConn.send({ type: 'ROOM_FULL' });
+                        setTimeout(() => incomingConn.close(), 300);
+                    });
+                    return;
+                }
+
+                conn = incomingConn;
+                setupConnectionHandlers();
+            });
+
+            peer.on('error', (err) => {
+                console.error('Peer error:', err);
+                btn.disabled = false;
+                btn.innerText = 'Создать комнату';
+                if (err.type === 'unavailable-id') {
+                    createRoom(); // Если код совпал, генерируем новый
+                } else {
+                    showToast('Ошибка сети при создании комнаты', 'error');
+                }
+            });
+        }
+
+        function joinRoom() {
             const input = document.getElementById('joinCodeInput');
             const code = input.value.trim().toUpperCase();
 
@@ -434,45 +442,107 @@
 
             const btn = document.getElementById('btnJoinRoom');
             btn.disabled = true;
+            btn.innerText = 'Вход...';
 
-            try {
-                const roomRef = getRoomRef(code);
-                const snap = await getDoc(roomRef);
+            if (peer) peer.destroy();
+            peer = new Peer({ debug: 1 });
 
-                if (!snap.exists()) {
-                    showToast('Комната не найдена', 'error');
-                    btn.disabled = false;
-                    return;
-                }
+            peer.on('open', () => {
+                conn = peer.connect(PEER_PREFIX + code, { reliable: true });
 
-                const data = snap.data();
+                const timeout = setTimeout(() => {
+                    if (!isConnected) {
+                        btn.disabled = false;
+                        btn.innerText = 'Войти';
+                        showToast('Комната не найдена или хост не в сети', 'error');
+                    }
+                }, 7000);
 
-                if (data.hostId === currentUser.uid) {
-                    playerRole = 'host';
-                } else if (data.guestId === currentUser.uid) {
+                conn.on('open', () => {
+                    clearTimeout(timeout);
+                    roomCode = code;
                     playerRole = 'guest';
-                } else if (!data.guestId) {
-                    await updateDoc(roomRef, { guestId: currentUser.uid });
-                    playerRole = 'guest';
-                } else {
-                    showToast('Комната уже заполнена', 'error');
-                    btn.disabled = false;
-                    return;
-                }
+                    isConnected = true;
+                    enemyMarks.clear();
+                    updateUrlWithRoom(code);
 
-                roomCode = code;
-                enemyMarks.clear();
-                updateUrlWithRoom(code);
-                enterSetupPhase();
-                subscribeToRoom(code);
-                showToast(`Вход в комнату ${code}`, 'success');
-            } catch (e) {
-                console.error(e);
-                showToast('Ошибка при входе', 'error');
-            } finally {
+                    btn.disabled = false;
+                    btn.innerText = 'Войти';
+
+                    enterSetupPhase();
+                    handleRoomStateUpdate();
+                    showToast(`Подключено к комнате ${code}`, 'success');
+                });
+
+                setupConnectionHandlers();
+            });
+
+            peer.on('error', (err) => {
+                console.error('Join error:', err);
                 btn.disabled = false;
+                btn.innerText = 'Войти';
+                showToast('Не удалось подключиться к комнате', 'error');
+            });
+        }
+
+        function setupConnectionHandlers() {
+            if (!conn) return;
+
+            if (playerRole === 'host') {
+                conn.on('open', () => {
+                    isConnected = true;
+                    showToast('Друг подключился к комнате', 'success');
+                    syncState();
+                });
             }
-        };
+
+            conn.on('data', (msg) => {
+                if (!msg || !msg.type) return;
+
+                if (msg.type === 'ROOM_FULL') {
+                    showToast('Комната уже заполнена', 'error');
+                    leaveRoom();
+                    return;
+                }
+
+                // Гость получает полное состояние от хоста
+                if (msg.type === 'STATE_SYNC' && playerRole === 'guest') {
+                    const wasFinished = gameState.status !== 'setup' && msg.state.status === 'setup';
+                    gameState = msg.state;
+
+                    if (wasFinished) {
+                        isReadySubmitted = false;
+                        enemyMarks.clear();
+                        clearShips();
+                        randomizeShips();
+                    }
+                    handleRoomStateUpdate();
+                }
+
+                // Хост обрабатывает действия гостя
+                if (playerRole === 'host') {
+                    if (msg.type === 'GUEST_READY') {
+                        gameState.guestShips = msg.ships;
+                        gameState.guestReady = true;
+                        if (gameState.hostReady) {
+                            gameState.status = 'playing';
+                            gameState.turn = 'host';
+                        }
+                        syncState();
+                    } else if (msg.type === 'GUEST_SHOT') {
+                        processShot('guest', msg.r, msg.c);
+                    } else if (msg.type === 'REMATCH_REQUEST') {
+                        performRematch();
+                    }
+                }
+            });
+
+            conn.on('close', () => {
+                isConnected = false;
+                showToast('Соперник отключился', 'error');
+                handleRoomStateUpdate();
+            });
+        }
 
         function updateUrlWithRoom(code) {
             try {
@@ -483,43 +553,25 @@
                     url.searchParams.delete('room');
                 }
                 window.history.replaceState({}, '', url);
-            } catch (e) {
-                // Игнорируем в средах с ограниченным history API
-            }
-        }
-
-        function subscribeToRoom(code) {
-            if (unsubscribeRoom) unsubscribeRoom();
-
-            unsubscribeRoom = onSnapshot(getRoomRef(code), (snap) => {
-                if (!snap.exists()) {
-                    showToast('Комната закрыта', 'error');
-                    leaveRoom();
-                    return;
-                }
-
-                roomData = snap.data();
-                handleRoomStateUpdate();
-            }, (error) => {
-                console.error("Snapshot error:", error);
-                showToast('Потеряно соединение', 'error');
-            });
+            } catch (e) {}
         }
 
         function handleRoomStateUpdate() {
-            if (!roomData) return;
+            if (!roomCode) return;
 
             document.getElementById('roomInfoBar').classList.remove('hidden');
-            document.getElementById('displayRoomCode').innerText = roomData.code;
+            document.getElementById('displayRoomCode').innerText = roomCode;
 
             const statusDot = document.getElementById('opponentStatusDot');
             const statusText = document.getElementById('opponentStatusText');
 
-            if (playerRole === 'host') {
-                if (!roomData.guestId) {
-                    statusDot.className = 'w-2 h-2 rounded-full bg-amber-400';
-                    statusText.innerText = 'Ожидание подключения друга...';
-                } else if (!roomData.guestReady) {
+            if (!isConnected) {
+                statusDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                statusText.innerText = playerRole === 'host'
+                    ? 'Ожидание подключения друга...'
+                    : 'Соединение с соперником потеряно';
+            } else if (playerRole === 'host') {
+                if (!gameState.guestReady) {
                     statusDot.className = 'w-2 h-2 rounded-full bg-blue-500';
                     statusText.innerText = 'Друг в комнате, расставляет корабли...';
                 } else {
@@ -527,7 +579,7 @@
                     statusText.innerText = 'Друг готов к бою';
                 }
             } else {
-                if (!roomData.hostReady) {
+                if (!gameState.hostReady) {
                     statusDot.className = 'w-2 h-2 rounded-full bg-blue-500';
                     statusText.innerText = 'Создатель комнаты расставляет корабли...';
                 } else {
@@ -536,22 +588,14 @@
                 }
             }
 
-            if (roomData.status === 'setup') {
+            if (gameState.status === 'setup') {
                 showScreen('setupScreen');
                 document.getElementById('gameOverModal').classList.add('hidden');
-                if ((playerRole === 'host' && !roomData.hostReady) || (playerRole === 'guest' && !roomData.guestReady)) {
-                    if (isReadySubmitted) {
-                        isReadySubmitted = false;
-                        enemyMarks.clear();
-                        clearShips();
-                        randomizeShips();
-                    }
-                }
-            } else if (roomData.status === 'playing') {
+            } else if (gameState.status === 'playing') {
                 showScreen('battleScreen');
                 document.getElementById('gameOverModal').classList.add('hidden');
                 renderBattleBoards();
-            } else if (roomData.status === 'finished') {
+            } else if (gameState.status === 'finished') {
                 showScreen('battleScreen');
                 renderBattleBoards();
                 showGameOverModal();
@@ -571,13 +615,13 @@
             randomizeShips();
         }
 
-        window.toggleOrientation = function() {
+        function toggleOrientation() {
             isHorizontal = !isHorizontal;
             document.getElementById('orientationLabel').innerText = isHorizontal ? 'Гориз.' : 'Вертик.';
             if (hoveredCell) {
                 highlightPreview(hoveredCell.r, hoveredCell.c);
             }
-        };
+        }
 
         function getShipCountBySize(size) {
             return myShips.filter(s => s.size === size).length;
@@ -660,7 +704,6 @@
             const board = document.getElementById('setupBoard');
             board.innerHTML = '';
 
-            // Колёсико мыши над полем поворачивает корабль
             board.onwheel = (e) => {
                 if (isReadySubmitted) return;
                 e.preventDefault();
@@ -694,7 +737,6 @@
                             highlightPreview(r, c);
                         };
                         cell.onclick = () => handleSetupCellClick(r, c);
-                        // ПКМ удаляет корабль под курсором, или поворачивает текущий, если клетка пуста
                         cell.oncontextmenu = (e) => {
                             e.preventDefault();
                             if (shipAtCell) {
@@ -767,14 +809,14 @@
             }
         }
 
-        window.clearShips = function() {
+        function clearShips() {
             if (isReadySubmitted) return;
             myShips = [];
             selectedShipSize = 4;
             renderSetupBoard();
-        };
+        }
 
-        window.randomizeShips = function() {
+        function randomizeShips() {
             if (isReadySubmitted) return;
             let placedAll = false;
 
@@ -811,57 +853,39 @@
                 }
             }
             renderSetupBoard();
-        };
+        }
 
-        window.confirmReady = async function() {
+        function confirmReady() {
             if (myShips.length !== 10 || !roomCode || isReadySubmitted) return;
             isReadySubmitted = true;
             renderSetupBoard();
 
-            try {
-                const roomRef = getRoomRef(roomCode);
-                const snap = await getDoc(roomRef);
-                const data = snap.data();
-
-                const updates = {};
-                if (playerRole === 'host') {
-                    updates.hostShips = JSON.stringify(myShips);
-                    updates.hostReady = true;
-                    if (data.guestReady) {
-                        updates.status = 'playing';
-                        updates.turn = 'host';
-                    }
-                } else {
-                    updates.guestShips = JSON.stringify(myShips);
-                    updates.guestReady = true;
-                    if (data.hostReady) {
-                        updates.status = 'playing';
-                        updates.turn = 'host';
-                    }
+            if (playerRole === 'host') {
+                gameState.hostShips = myShips;
+                gameState.hostReady = true;
+                if (gameState.guestReady) {
+                    gameState.status = 'playing';
+                    gameState.turn = 'host';
                 }
-
-                await updateDoc(roomRef, updates);
-            } catch (e) {
-                console.error(e);
-                isReadySubmitted = false;
-                renderSetupBoard();
-                showToast('Ошибка при сохранении флота', 'error');
+                syncState();
+            } else {
+                gameState.guestShips = myShips;
+                gameState.guestReady = true;
+                sendPacket({ type: 'GUEST_READY', ships: myShips });
             }
-        };
+        }
 
         // ==========================================
         // ЛОГИКА БОЯ
         // ==========================================
 
         function renderBattleBoards() {
-            if (!roomData) return;
-
-            const isMyTurn = roomData.turn === playerRole && roomData.status === 'playing';
+            const isMyTurn = gameState.turn === playerRole && gameState.status === 'playing';
             const banner = document.getElementById('turnBanner');
 
-            if (roomData.status === 'finished') {
+            if (gameState.status === 'finished') {
                 banner.className = 'mb-6 px-5 py-2.5 rounded-lg border text-sm font-semibold bg-zinc-100 border-zinc-300 text-zinc-800';
-                banner.innerText = roomData.winner === playerRole ? 'Игра окончена — Победа' : 'Игра окончена — Поражение';
+                banner.innerText = gameState.winner === playerRole ? 'Игра окончена — Победа' : 'Игра окончена — Поражение';
             } else if (isMyTurn) {
                 banner.className = 'mb-6 px-5 py-2.5 rounded-lg border text-sm font-semibold bg-blue-50 border-blue-200 text-blue-700';
                 banner.innerText = 'Твой ход — выбери клетку на поле соперника';
@@ -870,11 +894,11 @@
                 banner.innerText = 'Ход соперника — ожидай...';
             }
 
-            const myShipsData = JSON.parse(playerRole === 'host' ? roomData.hostShips : roomData.guestShips) || [];
-            const enemyShipsData = JSON.parse(playerRole === 'host' ? roomData.guestShips : roomData.hostShips) || [];
+            const myShipsData = (playerRole === 'host' ? gameState.hostShips : gameState.guestShips) || [];
+            const enemyShipsData = (playerRole === 'host' ? gameState.guestShips : gameState.hostShips) || [];
 
-            const incomingShots = JSON.parse(playerRole === 'host' ? roomData.guestShots : roomData.hostShots) || [];
-            const outgoingShots = JSON.parse(playerRole === 'host' ? roomData.hostShots : roomData.guestShots) || [];
+            const incomingShots = (playerRole === 'host' ? gameState.guestShots : gameState.hostShots) || [];
+            const outgoingShots = (playerRole === 'host' ? gameState.hostShots : gameState.guestShots) || [];
 
             const myAlive = countAliveShips(myShipsData, incomingShots);
             const enemyAlive = countAliveShips(enemyShipsData, outgoingShots);
@@ -882,7 +906,7 @@
             document.getElementById('enemyShipsLeft').innerText = `Кораблей: ${enemyAlive}/10`;
 
             renderSingleBattleGrid('myBattleBoard', myShipsData, incomingShots, true, false, false);
-            const revealEnemy = roomData.status === 'finished';
+            const revealEnemy = gameState.status === 'finished';
             renderSingleBattleGrid('enemyBattleBoard', enemyShipsData, outgoingShots, revealEnemy, isMyTurn, true);
         }
 
@@ -899,7 +923,6 @@
             const board = document.getElementById(containerId);
             board.innerHTML = '';
 
-            // Отключаем контекстное меню на поле соперника, чтобы удобно ставить пометки по ПКМ
             if (isEnemyBoard) {
                 board.oncontextmenu = (e) => e.preventDefault();
             }
@@ -917,7 +940,6 @@
                 }
             });
 
-            // Последний выстрел для выделения рамкой
             const lastShot = shots.length > 0 ? shots[shots.length - 1] : null;
 
             for (let r = 0; r < 10; r++) {
@@ -953,8 +975,7 @@
                             classes.push('cell-water');
                         }
 
-                        // ПКМ по нестреляной клетке соперника ставит или снимает личную пометку
-                        if (isEnemyBoard && roomData.status === 'playing') {
+                        if (isEnemyBoard && gameState.status === 'playing') {
                             cell.oncontextmenu = (e) => {
                                 e.preventDefault();
                                 if (enemyMarks.has(coordKey)) {
@@ -982,73 +1003,66 @@
             }
         }
 
-        let isFiring = false;
-        async function fireShot(r, c) {
-            if (isFiring || !roomData || roomData.turn !== playerRole || roomData.status !== 'playing') return;
-            isFiring = true;
+        function fireShot(r, c) {
+            if (!isConnected) {
+                showToast('Нет связи с соперником', 'error');
+                return;
+            }
+            if (gameState.turn !== playerRole || gameState.status !== 'playing') return;
 
-            try {
-                const enemyShips = JSON.parse(playerRole === 'host' ? roomData.guestShips : roomData.hostShips) || [];
-                const myShots = JSON.parse(playerRole === 'host' ? roomData.hostShots : roomData.guestShots) || [];
+            if (playerRole === 'host') {
+                processShot('host', r, c);
+            } else {
+                sendPacket({ type: 'GUEST_SHOT', r, c });
+            }
+        }
 
-                if (myShots.some(s => s.r === r && s.c === c)) {
-                    isFiring = false;
-                    return;
-                }
+        // Расчёт выстрела (выполняется на стороне хоста)
+        function processShot(shooterRole, r, c) {
+            if (gameState.turn !== shooterRole || gameState.status !== 'playing') return;
 
-                const hitShip = enemyShips.find(ship => ship.cells.some(sc => sc.r === r && sc.c === c));
-                const isHit = !!hitShip;
-                myShots.push({ r, c, hit: isHit });
+            const enemyShips = shooterRole === 'host' ? gameState.guestShips : gameState.hostShips;
+            const shooterShots = shooterRole === 'host' ? gameState.hostShots : gameState.guestShots;
 
-                if (hitShip) {
-                    const isSunkNow = hitShip.cells.every(sc => myShots.some(sh => sh.r === sc.r && sh.c === sc.c));
-                    if (isSunkNow) {
-                        hitShip.cells.forEach(sc => {
-                            for (let dr = -1; dr <= 1; dr++) {
-                                for (let dc = -1; dc <= 1; dc++) {
-                                    const nr = sc.r + dr;
-                                    const nc = sc.c + dc;
-                                    if (nr >= 0 && nr < 10 && nc >= 0 && nc < 10) {
-                                        if (!myShots.some(sh => sh.r === nr && sh.c === nc)) {
-                                            myShots.push({ r: nr, c: nc, hit: false });
-                                        }
+            if (shooterShots.some(s => s.r === r && s.c === c)) return;
+
+            const hitShip = enemyShips.find(ship => ship.cells.some(sc => sc.r === r && sc.c === c));
+            const isHit = !!hitShip;
+            shooterShots.push({ r, c, hit: isHit });
+
+            if (hitShip) {
+                const isSunkNow = hitShip.cells.every(sc => shooterShots.some(sh => sh.r === sc.r && sh.c === sc.c));
+                if (isSunkNow) {
+                    hitShip.cells.forEach(sc => {
+                        for (let dr = -1; dr <= 1; dr++) {
+                            for (let dc = -1; dc <= 1; dc++) {
+                                const nr = sc.r + dr;
+                                const nc = sc.c + dc;
+                                if (nr >= 0 && nr < 10 && nc >= 0 && nc < 10) {
+                                    if (!shooterShots.some(sh => sh.r === nr && sh.c === nc)) {
+                                        shooterShots.push({ r: nr, c: nc, hit: false });
                                     }
                                 }
                             }
-                        });
-                        // Переносим последний выстрел в конец массива, чтобы рамка выделяла именно попадание
-                        const killingShotIdx = myShots.findIndex(s => s.r === r && s.c === c);
-                        if (killingShotIdx !== -1) {
-                            const [killingShot] = myShots.splice(killingShotIdx, 1);
-                            myShots.push(killingShot);
                         }
-                        showToast('Корабль потоплен', 'success');
+                    });
+                    const killingShotIdx = shooterShots.findIndex(s => s.r === r && s.c === c);
+                    if (killingShotIdx !== -1) {
+                        const [killingShot] = shooterShots.splice(killingShotIdx, 1);
+                        shooterShots.push(killingShot);
                     }
                 }
-
-                const allEnemySunk = countAliveShips(enemyShips, myShots) === 0;
-                const updates = {};
-
-                if (playerRole === 'host') {
-                    updates.hostShots = JSON.stringify(myShots);
-                } else {
-                    updates.guestShots = JSON.stringify(myShots);
-                }
-
-                if (allEnemySunk) {
-                    updates.status = 'finished';
-                    updates.winner = playerRole;
-                } else {
-                    updates.turn = isHit ? playerRole : (playerRole === 'host' ? 'guest' : 'host');
-                }
-
-                await updateDoc(getRoomRef(roomCode), updates);
-            } catch (e) {
-                console.error(e);
-                showToast('Ошибка при выстреле', 'error');
-            } finally {
-                isFiring = false;
             }
+
+            const allEnemySunk = countAliveShips(enemyShips, shooterShots) === 0;
+            if (allEnemySunk) {
+                gameState.status = 'finished';
+                gameState.winner = shooterRole;
+            } else {
+                gameState.turn = isHit ? shooterRole : (shooterRole === 'host' ? 'guest' : 'host');
+            }
+
+            syncState();
         }
 
         function showGameOverModal() {
@@ -1056,7 +1070,7 @@
             const title = document.getElementById('gameOverTitle');
             const sub = document.getElementById('gameOverSubtitle');
 
-            if (roomData.winner === playerRole) {
+            if (gameState.winner === playerRole) {
                 title.innerText = 'Победа';
                 sub.innerText = 'Весь флот соперника уничтожен.';
             } else {
@@ -1066,30 +1080,24 @@
             modal.classList.remove('hidden');
         }
 
-        window.requestRematch = async function() {
+        function requestRematch() {
             if (!roomCode) return;
-            try {
-                await updateDoc(getRoomRef(roomCode), {
-                    status: 'setup',
-                    hostReady: false,
-                    guestReady: false,
-                    hostShips: null,
-                    guestShips: null,
-                    hostShots: JSON.stringify([]),
-                    guestShots: JSON.stringify([]),
-                    turn: 'host',
-                    winner: null
-                });
-                isReadySubmitted = false;
-                enemyMarks.clear();
-                clearShips();
-                randomizeShips();
-                document.getElementById('gameOverModal').classList.add('hidden');
-            } catch (e) {
-                console.error(e);
-                showToast('Не удалось начать заново', 'error');
+            if (playerRole === 'host') {
+                performRematch();
+            } else {
+                sendPacket({ type: 'REMATCH_REQUEST' });
             }
-        };
+        }
+
+        function performRematch() {
+            resetGameState();
+            isReadySubmitted = false;
+            enemyMarks.clear();
+            clearShips();
+            randomizeShips();
+            document.getElementById('gameOverModal').classList.add('hidden');
+            syncState();
+        }
 
         // ==========================================
         // УТИЛИТЫ UI
@@ -1144,33 +1152,46 @@
             showToast(successMsg, 'success');
         }
 
-        window.copyRoomCode = function() {
+        function copyRoomCode() {
             if (!roomCode) return;
             copyTextToClipboard(roomCode, `Код ${roomCode} скопирован`);
-        };
+        }
 
-        window.copyRoomLink = function() {
+        function copyRoomLink() {
             if (!roomCode) return;
             const url = new URL(window.location.href);
             url.searchParams.set('room', roomCode);
             copyTextToClipboard(url.toString(), 'Ссылка-приглашение скопирована');
-        };
+        }
 
-        window.leaveRoom = function() {
-            if (unsubscribeRoom) {
-                unsubscribeRoom();
-                unsubscribeRoom = null;
+        function leaveRoom() {
+            if (conn) {
+                conn.close();
+                conn = null;
+            }
+            if (peer) {
+                peer.destroy();
+                peer = null;
             }
             roomCode = null;
             playerRole = null;
-            roomData = null;
+            isConnected = false;
+            resetGameState();
             enemyMarks.clear();
             updateUrlWithRoom(null);
             document.getElementById('gameOverModal').classList.add('hidden');
             showScreen('lobbyScreen');
-        };
+        }
 
-        initAuth();
+        // Автоматический вход при открытии по ссылке ?room=КОД
+        window.addEventListener('DOMContentLoaded', () => {
+            const urlParams = new URLSearchParams(window.location.search);
+            const inviteCode = urlParams.get('room');
+            if (inviteCode) {
+                document.getElementById('joinCodeInput').value = inviteCode.toUpperCase();
+                joinRoom();
+            }
+        });
     </script>
 </body>
 </html>
